@@ -255,23 +255,45 @@ def scan_url(data: dict):
             timeout=20
         )
 
-        if response.status_code == 409:
-    url_id = base64.urlsafe_b64encode(
-        url.encode()
-    ).decode().strip("=")
+               if response.status_code == 409:
+            url_id = base64.urlsafe_b64encode(
+                url.encode()
+            ).decode().strip("=")
 
-    existing_response = requests.get(
-        f"https://www.virustotal.com/api/v3/urls/{url_id}",
-        headers={"x-apikey": VT_API_KEY},
-        timeout=20
-    )
+            existing_response = requests.get(
+                f"https://www.virustotal.com/api/v3/urls/{url_id}",
+                headers={"x-apikey": VT_API_KEY},
+                timeout=20
+            )
 
-    if existing_response.status_code != 200:
-        raise HTTPException(
-            status_code=502,
-            detail="Could not retrieve existing VirusTotal report"
-        )
+            if existing_response.status_code != 200:
+                raise HTTPException(
+                    status_code=502,
+                    detail="Could not retrieve existing VirusTotal report"
+                )
 
+            existing_data = existing_response.json()
+            stats = existing_data["data"]["attributes"].get(
+                "last_analysis_stats", {}
+            )
+
+            return {
+                "status": "EXISTING ANALYSIS",
+                "malicious": stats.get("malicious", 0),
+                "suspicious": stats.get("suspicious", 0),
+                "harmless": stats.get("harmless", 0),
+                "undetected": stats.get("undetected", 0),
+                "message": "Retrieved existing VirusTotal analysis."
+            }
+
+        if response.status_code != 200:
+            print("VIRUSTOTAL ERROR:", response.status_code)
+            print("ERROR DETAILS:", response.text)
+
+            raise HTTPException(
+                status_code=502,
+                detail="VirusTotal URL submission failed"
+            )
     existing_data = existing_response.json()
     stats = existing_data["data"]["attributes"].get(
         "last_analysis_stats", {}
