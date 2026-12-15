@@ -231,6 +231,7 @@ def scan_message(data: dict):
 # VIRUSTOTAL URL SCANNER
 # -----------------------------------------
 
+
 @app.post("/scan-url")
 def scan_url(data: dict):
     url = data.get("url", "").strip()
@@ -255,7 +256,7 @@ def scan_url(data: dict):
             timeout=20
         )
 
-               if response.status_code == 409:
+        if response.status_code == 409:
             url_id = base64.urlsafe_b64encode(
                 url.encode()
             ).decode().strip("=")
@@ -294,28 +295,6 @@ def scan_url(data: dict):
                 status_code=502,
                 detail="VirusTotal URL submission failed"
             )
-    existing_data = existing_response.json()
-    stats = existing_data["data"]["attributes"].get(
-        "last_analysis_stats", {}
-    )
-
-    return {
-        "status": "EXISTING ANALYSIS",
-        "malicious": stats.get("malicious", 0),
-        "suspicious": stats.get("suspicious", 0),
-        "harmless": stats.get("harmless", 0),
-        "undetected": stats.get("undetected", 0),
-        "message": "Retrieved existing VirusTotal analysis."
-    }
-
-if response.status_code != 200:
-    print("VIRUSTOTAL ERROR:", response.status_code)
-    print("ERROR DETAILS:", response.text)
-
-    raise HTTPException(
-        status_code=502,
-        detail="VirusTotal URL submission failed"
-    )
 
         result = response.json()
 
@@ -330,8 +309,6 @@ if response.status_code != 200:
             status_code=503,
             detail="Unable to connect to VirusTotal"
         )
-
-
 @app.post("/scan-url-result")
 def scan_url_result(data: dict):
     analysis_id = data.get("analysis_id", "").strip()
