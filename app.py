@@ -1,6 +1,9 @@
 
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
+import socket
+import ipaddress
+from urllib.parse import urlparse
 import os
 import re
 import requests
@@ -374,6 +377,90 @@ def scan_url_result(data: dict):
         raise HTTPException(
             status_code=503,
             detail="Unable to connect to VirusTotal"
+        )
+
+@app.post("/source-intelligence")
+def source_intelligence(data: dict):
+    url = data.get("url", "").strip()
+
+    if not url:
+        raise HTTPException(
+            status_code=400,
+            detail="Please provide a URL"
+        )
+
+    parsed = urlparse(url)
+
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise HTTPException(
+            status_code=400,
+            detail="Please provide a valid HTTP or HTTPS URL"
+        )
+
+    domain = parsed.hostname
+
+    try:
+        addresses = socket.getaddrinfo(
+            domain, None, type=socket.SOCK_STREAM
+        )
+
+        public_ips = []
+
+        for address in addresses:
+            ip = address[4][0]
+            ip_obj = ipaddress.ip_address(ip)
+
+            if ip_obj.is_global and ip not in public_ips:
+                public_ips.append(ip)
+
+        if not public_ips:
+            raise HTTPException(
+                status_code=400,
+                detail="No public IP address found for this domain"
+            )
+
+        ip_address = public_ips[0]
+
+        response = requests.get(
+            f"https://ipwho.is/{ip_address}",
+            timeout=10
+        )
+
+        result = response.json()
+
+        if not result.get("success"):
+            raise HTTPException(
+                status_code=502,
+                detail="IP intelligence lookup failed"
+            )
+
+        connection = result.get("connection") or {}
+
+        return {
+            "domain": domain,
+            "ip_address": ip_address,
+            "country": result.get("country"),
+            "region": result.get("region"),
+            "city": result.get("city"),
+            "isp": connection.get("isp"),
+            "organization": connection.get("org"),
+            "asn": connection.get("asn"),
+            "note": "Location and network details are approximate. They do not identify the actual sender."
+        }
+
+    except HTTPException:
+        raise
+
+    except socket.gaierror:
+        raise HTTPException(
+            status_code=404,
+            detail="Unable to resolve this domain"
+        )
+
+    except requests.RequestException:
+        raise HTTPException(
+            status_code=503,
+            detail="Unable to connect to IP intelligence service"
         )
 
 
