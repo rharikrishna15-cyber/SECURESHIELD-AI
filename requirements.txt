@@ -3,3 +3,4 @@ uvicorn
 scikit-learn
 requests
 python-dotenv
+firebase-admin

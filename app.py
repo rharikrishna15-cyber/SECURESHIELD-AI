@@ -1,7 +1,16 @@
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Depends
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from fastapi.middleware.cors import CORSMiddleware
+
+import firebase_admin
+from firebase_admin import credentials, auth as firebase_auth
+
 import socket
+import ssl
+from datetime import datetime, timezone
+import ssl
+from datetime import datetime, timezone
 import ipaddress
 from urllib.parse import urlparse
 import os
@@ -25,6 +34,65 @@ load_dotenv(
 )
 
 VT_API_KEY = os.getenv("VIRUSTOTAL_API_KEY")
+# -----------------------------------------
+# FIREBASE ADMIN AUTHENTICATION
+# -----------------------------------------
+
+firebase_bearer = HTTPBearer(auto_error=False)
+
+FIREBASE_KEY_PATH = os.getenv(
+    "FIREBASE_SERVICE_ACCOUNT_PATH",
+    "/etc/secrets/firebase-service-account.json"
+)
+
+
+def get_firebase_app():
+    try:
+        return firebase_admin.get_app()
+    except ValueError:
+        pass
+
+    if not os.path.isfile(FIREBASE_KEY_PATH):
+        raise HTTPException(
+            status_code=503,
+            detail="Firebase authentication is not configured."
+        )
+
+    try:
+        certificate = credentials.Certificate(FIREBASE_KEY_PATH)
+        return firebase_admin.initialize_app(certificate)
+
+    except Exception as error:
+        print("Firebase initialization failed:", str(error))
+        raise HTTPException(
+            status_code=503,
+            detail="Firebase authentication initialization failed."
+        )
+
+
+def require_firebase_user(
+    auth_header=Depends(firebase_bearer)
+):
+    if not auth_header or auth_header.scheme.lower() != "bearer":
+        raise HTTPException(
+            status_code=401,
+            detail="Login required. Valid Firebase token missing."
+        )
+
+    firebase_app = get_firebase_app()
+
+    try:
+        decoded_token = firebase_auth.verify_id_token(
+            auth_header.credentials,
+            app=firebase_app
+        )
+        return decoded_token
+
+    except Exception:
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or expired Firebase authentication token."
+        )
 
 
 @app.get("/")
@@ -173,7 +241,7 @@ def detect_language(message):
 
 @app.post("/scan-message")
 @app.post("/scan")
-def scan_message(data: dict):
+def scan_message(data: dict, user: dict = Depends(require_firebase_user)):
     message = (
         data.get("text") or data.get("message") or ""
     ).strip()
@@ -236,7 +304,7 @@ def scan_message(data: dict):
 
 
 @app.post("/scan-url")
-def scan_url(data: dict):
+def scan_url(data: dict, user: dict = Depends(require_firebase_user)):
     url = str(data.get("url", "")).strip()
 
     if not url:
@@ -308,7 +376,7 @@ def scan_url(data: dict):
 
 
 @app.post("/scan-url-result")
-def scan_url_result(data: dict):
+def scan_url_result(data: dict, user: dict = Depends(require_firebase_user)):
     analysis_id = data.get("analysis_id", "").strip()
 
     if not analysis_id:
@@ -380,7 +448,7 @@ def scan_url_result(data: dict):
         )
 
 @app.post("/source-intelligence")
-def source_intelligence(data: dict):
+def source_intelligence(data: dict, user: dict = Depends(require_firebase_user)):
     url = data.get("url", "").strip()
 
     if not url:
@@ -465,3 +533,116 @@ def source_intelligence(data: dict):
 
 
 
+
+# -----------------------------------------
+# SSL CERTIFICATE INTELLIGENCE
+# -----------------------------------------
+
+@app.post("/ssl-intelligence")
+def ssl_intelligence(
+    data: dict,
+    user: dict = Depends(require_firebase_user)
+):
+    url = str(data.get("url", "")).strip()
+    parsed = urlparse(url)
+
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise HTTPException(
+            status_code=400,
+            detail="Please provide a valid HTTP or HTTPS URL"
+        )
+
+    hostname = parsed.hostname
+
+    if parsed.scheme != "https":
+        return {
+            "domain": hostname,
+            "status": "NOT SECURE",
+            "certificate_valid": False,
+            "message": "This URL does not use HTTPS."
+        }
+
+    try:
+        addresses = socket.getaddrinfo(
+            hostname, 443, type=socket.SOCK_STREAM
+        )
+
+        public_ips = list({
+            item[4][0]
+            for item in addresses
+            if ipaddress.ip_address(item[4][0]).is_global
+        })
+
+        if not public_ips:
+            raise HTTPException(
+                status_code=400,
+                detail="No public IP address found"
+            )
+
+        context = ssl.create_default_context()
+
+        with socket.create_connection(
+            (public_ips[0], 443), timeout=8
+        ) as sock:
+            with context.wrap_socket(
+                sock, server_hostname=hostname
+            ) as secure_sock:
+                certificate = secure_sock.getpeercert()
+                tls_version = secure_sock.version()
+
+        expiry_timestamp = ssl.cert_time_to_seconds(
+            certificate["notAfter"]
+        )
+        expiry_date = datetime.fromtimestamp(
+            expiry_timestamp, timezone.utc
+        )
+        days_remaining = (
+            expiry_date - datetime.now(timezone.utc)
+        ).days
+
+        issuer = ", ".join(
+            f"{key}={value}"
+            for group in certificate.get("issuer", [])
+            for key, value in group
+        )
+
+        subject = ", ".join(
+            f"{key}={value}"
+            for group in certificate.get("subject", [])
+            for key, value in group
+        )
+
+        status = (
+            "EXPIRING SOON"
+            if days_remaining <= 30
+            else "VALID"
+        )
+
+        return {
+            "domain": hostname,
+            "status": status,
+            "certificate_valid": True,
+            "issuer": issuer,
+            "subject": subject,
+            "expiry_date": expiry_date.isoformat(),
+            "days_remaining": days_remaining,
+            "tls_version": tls_version,
+            "message": "SSL certificate verification successful."
+        }
+
+    except HTTPException:
+        raise
+
+    except ssl.SSLCertVerificationError:
+        return {
+            "domain": hostname,
+            "status": "INVALID / UNTRUSTED",
+            "certificate_valid": False,
+            "message": "SSL certificate verification failed."
+        }
+
+    except (socket.gaierror, socket.timeout, OSError, ssl.SSLError) as e:
+        raise HTTPException(
+            status_code=502,
+            detail=f"SSL intelligence lookup failed: {str(e)}"
+        )
