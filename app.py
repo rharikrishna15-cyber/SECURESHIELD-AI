@@ -258,6 +258,7 @@ def scan_message(data: dict, user: dict = Depends(require_firebase_user)):
 
     score = 0
     reasons = []
+    detection_layers = []
 
     weights = {
         "credential": 30,
@@ -268,10 +269,16 @@ def scan_message(data: dict, user: dict = Depends(require_firebase_user)):
     }
 
     for category, pattern in patterns.items():
-        if re.search(pattern, message, re.IGNORECASE):
+        detected = bool(re.search(pattern, message, re.IGNORECASE))
+
+        detection_layers.append({
+            "name": category.title() + " Detection",
+            "detected": detected
+        })
+
+        if detected:
             score += weights[category]
             reasons.append(config["reasons"][category])
-
     score = min(score, 100)
 
     if score >= 60:
@@ -293,6 +300,7 @@ def scan_message(data: dict, user: dict = Depends(require_firebase_user)):
         "status": status,
         "risk_level": risk_level,
         "reasons": reasons,
+        "detection_layers": detection_layers,
         "advice": config["advice"],
         "message": config["disclaimer"]
     }
